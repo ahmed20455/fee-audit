@@ -1,0 +1,30 @@
+spring:
+  application:
+    name: fee-audit
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5433/feeaudit}
+    username: ${DB_USER:feeaudit}
+    password: ${DB_PASSWORD:feeaudit_dev}
+  servlet:
+    multipart:
+      max-file-size: 50MB
+      max-request-size: 50MB
+
+server:
+  port: ${SERVER_PORT:8080}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+recon:
+  cron: "0 0 * * * *"          # hourly; Spring 6-field cron (sec min hour dom mon dow)
+  amount-tolerance: 0.01       # max fee difference treated as rounding noise
+  duplicate-window-seconds: 60 # identical charges closer than this are duplicates
+  category-threshold: 0.02     # flag categories whose discrepancy rate exceeds 2%
+
+logging:
+  level:
+    com.feeaudit: INFO
