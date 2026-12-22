@@ -3,3 +3,5 @@ __pycache__/
 data/*.csv
 /backend/target/
 /backend/.idea/
+/frontend/node_modules/
+/frontend/dist/
