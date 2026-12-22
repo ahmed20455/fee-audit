@@ -1,11 +1,14 @@
 package com.feeaudit.alert;
 
+import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
@@ -19,13 +22,8 @@ import com.feeaudit.report.Reports;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.event.EventListener;
-import org.springframework.http.MediaType;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.RestClient;
-import org.springframework.web.client.RestClientResponseException;
-import org.springframework.core.NestedExceptionUtils;
 
 /**
  * Sends a webhook alert when a reconciliation run leaves categories above the discrepancy threshold.
@@ -40,22 +38,18 @@ public class AlertService {
     private final AlertProperties props;
     private final ReconProperties reconProps;
     private final ReportService reports;
-    private final RestClient client;
+    private final HttpClient httpClient;
     private final AtomicReference<String> lastFingerprint = new AtomicReference<>();
 
     public AlertService(AlertProperties props, ReconProperties reconProps, ReportService reports) {
         this.props = props;
         this.reconProps = reconProps;
         this.reports = reports;
-
-        var httpClient = HttpClient.newBuilder()
-                .version(HttpClient.Version.HTTP_1_1)   // avoid the h2c upgrade attempt on plain http
+        this.httpClient = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)          // no h2c upgrade attempt on plain http
                 .connectTimeout(props.timeout())
-                .followRedirects(HttpClient.Redirect.NEVER)
+                .followRedirects(HttpClient.Redirect.NEVER)    // a redirect must never carry the request elsewhere
                 .build();
-        var requestFactory = new JdkClientHttpRequestFactory(httpClient);
-        requestFactory.setReadTimeout(props.timeout());
-        this.client = RestClient.builder().requestFactory(requestFactory).build();
     }
 
     @Async
@@ -63,17 +57,20 @@ public class AlertService {
     public void onReconciliationCompleted(ReconciliationCompleted event) {
         try {
             handle(event.result());
-        } catch (RestClientResponseException e) {
-            log.warn("Alert webhook rejected the message (HTTP {})", e.getStatusCode().value());
+        } catch (WebhookRejectedException e) {
+            log.warn("Alert webhook rejected the message (HTTP {})", e.status());
+        } catch (IOException e) {
+            // Type only: exception messages can contain the webhook URL, which holds a secret token.
+            log.warn("Alert delivery failed: {}", e.getClass().getSimpleName());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.warn("Alert delivery was interrupted");
         } catch (RuntimeException e) {
-            // Log the type only: exception messages can contain the webhook URL, which holds a secret token.
-              Throwable cause = NestedExceptionUtils.getMostSpecificCause(e);
-            log.warn("Alert delivery failed: {} (cause: {})",
-                    e.getClass().getSimpleName(), cause.getClass().getSimpleName());
+            log.warn("Alert processing failed: {}", e.getClass().getSimpleName());
         }
     }
 
-    private void handle(ReconciliationResult result) {
+    private void handle(ReconciliationResult result) throws IOException, InterruptedException {
         List<Reports.CategoryRate> breached = reports.categoryRates().stream()
                 .filter(Reports.CategoryRate::breached)
                 .toList();
@@ -92,7 +89,7 @@ public class AlertService {
         }
 
         deliver(buildMessage(result, breached));
-        lastFingerprint.set(fingerprint);
+        lastFingerprint.set(fingerprint);   // only after a successful delivery, so failures are retried next run
     }
 
     private String buildMessage(ReconciliationResult result, List<Reports.CategoryRate> breached) {
@@ -121,28 +118,59 @@ public class AlertService {
         return text.length() > MAX_MESSAGE_LENGTH ? text.substring(0, MAX_MESSAGE_LENGTH) : text.toString();
     }
 
-    private void deliver(String message) {
+    private void deliver(String message) throws IOException, InterruptedException {
         Optional<URI> webhook = props.webhook();
         if (webhook.isEmpty()) {
             log.info("Alert webhook not configured; the alert would have been:\n{}", message);
             return;
         }
         URI uri = webhook.get();
-        client.post()
-                .uri(uri)
-                .contentType(MediaType.APPLICATION_JSON)
-                .body(payloadFor(uri, message))
-                .retrieve()
-                .toBodilessEntity();
+
+        // A String body gives the request a known Content-Length (no chunked encoding), which every
+        // receiver and proxy understands.
+        HttpRequest request = HttpRequest.newBuilder(uri)
+                .timeout(props.timeout())
+                .header("Content-Type", "application/json; charset=UTF-8")
+                .POST(HttpRequest.BodyPublishers.ofString(payloadFor(uri, message), StandardCharsets.UTF_8))
+                .build();
+        HttpResponse<Void> response = httpClient.send(request, HttpResponse.BodyHandlers.discarding());
+
+        int status = response.statusCode();
+        if (status < 200 || status >= 300) {
+            throw new WebhookRejectedException(status);
+        }
         log.info("Alert delivered to webhook");
     }
 
     /** Slack expects {"text": ...}; Discord expects {"content": ...} and can be told never to ping anyone. */
-    private static Map<String, Object> payloadFor(URI uri, String message) {
+    private static String payloadFor(URI uri, String message) {
         if ("hooks.slack.com".equalsIgnoreCase(uri.getHost())) {
-            return Map.of("text", message);
+            return "{\"text\":" + quote(message) + "}";
         }
-        return Map.of("content", message, "allowed_mentions", Map.of("parse", List.of()));
+        return "{\"content\":" + quote(message) + ",\"allowed_mentions\":{\"parse\":[]}}";
+    }
+
+    /** Minimal JSON string escaping: quotes, backslashes and control characters. */
+    private static String quote(String text) {
+        var out = new StringBuilder(text.length() + 16).append('"');
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            switch (c) {
+                case '"' -> out.append("\\\"");
+                case '\\' -> out.append("\\\\");
+                case '\n' -> out.append("\\n");
+                case '\r' -> out.append("\\r");
+                case '\t' -> out.append("\\t");
+                default -> {
+                    if (c < 0x20) {
+                        out.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        out.append(c);
+                    }
+                }
+            }
+        }
+        return out.append('"').toString();
     }
 
     /** Seller IDs and categories originate from uploaded files, so they are untrusted. */
@@ -153,5 +181,21 @@ public class AlertService {
 
     private static String percent(BigDecimal ratio) {
         return ratio.movePointRight(2).setScale(2, RoundingMode.HALF_UP).toPlainString() + "%";
+    }
+
+    private static final class WebhookRejectedException extends IOException {
+
+        private static final long serialVersionUID = 1L;
+
+        private final int status;
+
+        WebhookRejectedException(int status) {
+            super("HTTP " + status);
+            this.status = status;
+        }
+
+        int status() {
+            return status;
+        }
     }
 }
