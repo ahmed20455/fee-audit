@@ -7,24 +7,25 @@
     <parent>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
-        <version>3.5.0</version>
+        <version>4.1.4</version>
         <relativePath/>
     </parent>
 
     <groupId>com.feeaudit</groupId>
     <artifactId>fee-audit</artifactId>
-    <version>0.1.0</version>
-    <name>fee-audit</name>
     <description>Seller fee reconciliation and anomaly detection service</description>
 
     <properties>
         <java.version>17</java.version>
     </properties>
+    <version>0.2.0</version>
+    <name>fee-audit</name>
 
     <dependencies>
+        <!-- Boot 4 renamed spring-boot-starter-web to spring-boot-starter-webmvc -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-web</artifactId>
+            <artifactId>spring-boot-starter-webmvc</artifactId>
         </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
@@ -42,7 +43,7 @@
         <dependency>
             <groupId>org.apache.commons</groupId>
             <artifactId>commons-csv</artifactId>
-            <version>1.12.0</version>
+            <version>1.14.1</version>
         </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>

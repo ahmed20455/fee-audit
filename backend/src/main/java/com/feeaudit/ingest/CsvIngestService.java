@@ -42,7 +42,7 @@ public class CsvIngestService {
             .setSkipHeaderRecord(true)
             .setIgnoreEmptyLines(true)
             .setTrim(true)
-            .build();
+            .get();
     private static final String INSERT_SQL = """
             INSERT INTO transactions (txn_id, seller_id, sku, category, sale_amount, charged_fee, txn_time)
             VALUES (?, ?, ?, ?, ?, ?, ?)

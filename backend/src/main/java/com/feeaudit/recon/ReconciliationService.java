@@ -9,6 +9,7 @@ import com.feeaudit.common.SqlResources;
 import com.feeaudit.config.ReconProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -26,14 +27,16 @@ public class ReconciliationService {
     private final TransactionTemplate transactions;
     private final SqlResources sql;
     private final ReconProperties props;
+    private final ApplicationEventPublisher events;
     private final ReentrantLock runLock = new ReentrantLock();
 
-    public ReconciliationService(JdbcClient jdbc, TransactionTemplate transactions,
-                                 SqlResources sql, ReconProperties props) {
+    public ReconciliationService(JdbcClient jdbc, TransactionTemplate transactions, SqlResources sql,
+                                 ReconProperties props, ApplicationEventPublisher events) {
         this.jdbc = jdbc;
         this.transactions = transactions;
         this.sql = sql;
         this.props = props;
+        this.events = events;
     }
 
     /** Runs a full reconciliation, or fails fast if one is already running. */
@@ -54,6 +57,9 @@ public class ReconciliationService {
                     finished);
             log.info("Reconciliation finished: {} fee mismatches, {} duplicates in {} ms",
                     result.feeMismatches(), result.duplicates(), result.durationMs());
+
+            // Published after the transaction has committed, so listeners always see the new results.
+            events.publishEvent(new ReconciliationCompleted(result));
             return result;
         } finally {
             runLock.unlock();

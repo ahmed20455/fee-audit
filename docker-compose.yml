@@ -8,7 +8,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-feeaudit_dev}
       POSTGRES_DB: ${POSTGRES_DB:-feeaudit}
     ports:
-      - "${DB_PORT:-5433}:5432"   # 5433 on the host avoids clashing with a local Postgres
+      - "127.0.0.1:${DB_PORT:-5433}:5432"   # 5433 on the host avoids clashing with a local Postgres
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./db/init:/docker-entrypoint-initdb.d:ro
@@ -20,6 +20,30 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+  backend:
+    profiles: ["app"]
+    build: ./backend
+    container_name: feeaudit-backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_URL: jdbc:postgresql://db:5432/${POSTGRES_DB:-feeaudit}
+      DB_USER: ${POSTGRES_USER:-feeaudit}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-feeaudit_dev}
+      SERVER_ADDRESS: 0.0.0.0        # inside the container; the port is NOT published to the host
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+
+  frontend:
+    profiles: ["app"]
+    build: ./frontend
+    container_name: feeaudit-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "127.0.0.1:${APP_PORT:-8081}:8080"   # localhost only
 
 volumes:
   pgdata:
